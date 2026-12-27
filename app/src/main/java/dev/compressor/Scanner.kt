@@ -63,34 +63,40 @@ class Scanner(private val scope: CoroutineScope, private val dao: QueueDao, priv
 
         for (root in paths) {
             if (root.isFile) { seen++; offer(root.path, root.length()); continue }
-            val rootPath = root.toPath()
-            Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult = when {
-                    !isActive -> TERMINATE
-                    dir == rootPath -> CONTINUE
-                    !options.subfolders || dir.toFile() == outputRoot -> SKIP_SUBTREE
-                    !options.hidden && dir.fileName.toString().startsWith(".") -> SKIP_SUBTREE
-                    else -> CONTINUE
-                }
-
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (!isActive) return TERMINATE
-                    val name = file.fileName.toString()
-                    if (attrs.isRegularFile && !name.startsWith(OutputFiles.TEMP_PREFIX) && (options.hidden || !name.startsWith("."))) {
-                        seen++
-                        val path = file.toString()
-                        if (options.filter.matches(path, attrs.size())) runBlocking { offer(path, attrs.size()) }
-                    }
-                    return CONTINUE
-                }
-
-                // Unreadable entries such as Android/data must not end the scan.
-                override fun visitFileFailed(file: Path, exc: IOException) = CONTINUE
-                override fun postVisitDirectory(dir: Path, exc: IOException?) = CONTINUE
-            })
+            walkFiles(root, options, { isActive }, skip = outputRoot) { path, size ->
+                seen++
+                if (options.filter.matches(path, size)) runBlocking { offer(path, size) }
+            }
         }
         flush()
     }
 
     private companion object { const val BATCH = 500 }
+}
+
+/** Reports every regular file below [root] that [options] allow by folder and visibility. The filter is up to the caller. */
+fun walkFiles(root: File, options: ScanOptions, isActive: () -> Boolean, skip: File? = null, visit: (path: String, size: Long) -> Unit) {
+    val rootPath = root.toPath()
+    Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult = when {
+            !isActive() -> TERMINATE
+            dir == rootPath -> CONTINUE
+            !options.subfolders || dir.toFile() == skip -> SKIP_SUBTREE
+            !options.hidden && dir.fileName.toString().startsWith(".") -> SKIP_SUBTREE
+            else -> CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (!isActive()) return TERMINATE
+            val name = file.fileName.toString()
+            if (attrs.isRegularFile && !name.startsWith(OutputFiles.TEMP_PREFIX) && (options.hidden || !name.startsWith("."))) {
+                visit(file.toString(), attrs.size())
+            }
+            return CONTINUE
+        }
+
+        // Unreadable entries such as Android/data must not end the scan.
+        override fun visitFileFailed(file: Path, exc: IOException) = CONTINUE
+        override fun postVisitDirectory(dir: Path, exc: IOException?) = CONTINUE
+    })
 }

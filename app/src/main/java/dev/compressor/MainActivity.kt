@@ -50,12 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.compressor.ui.AddScreen
 import dev.compressor.ui.CompareScreen
 import dev.compressor.ui.Comparison
+import dev.compressor.ui.DuplicatesScreen
 import dev.compressor.ui.QueueScreen
 import dev.compressor.ui.SamplesScreen
 import dev.compressor.ui.SettingsScreen
@@ -80,7 +82,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab { QUEUE, TRY, SETTINGS }
+private enum class Tab { QUEUE, TRY, DUPLICATES, SETTINGS }
 
 @Composable
 private fun Root(app: App) {
@@ -95,12 +97,18 @@ private fun Root(app: App) {
 
     var tab by rememberSaveable { mutableStateOf(Tab.QUEUE) }
     var mode by rememberSaveable { mutableStateOf(Mode.IMAGES) }
+    var videoMatch by rememberSaveable { mutableStateOf(VideoMatch.CONTENT) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var comparing by remember { mutableStateOf<Comparison?>(null) }
     val space = app.workspace(mode)
 
     if (adding) {
-        AddScreen(app, space, onClose = { adding = false })
+        if (tab == Tab.DUPLICATES) AddScreen(
+            app, mode, space.duplicateExtensions, space.duplicateScan, "Search",
+            onPick = { files, options -> space.duplicates.start(files, options, videoMatch) }, onClose = { adding = false },
+        ) else AddScreen(
+            app, mode, space.extensions, space.scan, "Add", onPick = space.scanner::add, onClose = { adding = false },
+        )
         return
     }
     comparing?.let {
@@ -129,16 +137,18 @@ private fun Root(app: App) {
                                 when (t) {
                                     Tab.QUEUE -> "Queue"
                                     Tab.TRY -> if (mode == Mode.IMAGES) "Samples" else "Test"
+                                    Tab.DUPLICATES -> "Duplicates"
                                     Tab.SETTINGS -> "Settings"
                                 }
                             )
                         },
                         icon = {
-                            Icon(
+                            if (t == Tab.DUPLICATES) Icon(painterResource(R.drawable.ic_duplicates), contentDescription = null)
+                            else Icon(
                                 when (t) {
                                     Tab.QUEUE -> Icons.AutoMirrored.Filled.List
                                     Tab.TRY -> Icons.Default.Search
-                                    Tab.SETTINGS -> Icons.Default.Settings
+                                    else -> Icons.Default.Settings
                                 },
                                 contentDescription = null,
                             )
@@ -154,6 +164,7 @@ private fun Root(app: App) {
             when (tab) {
                 Tab.QUEUE -> QueueScreen(app, space, onAdd = { adding = true }, modifier)
                 Tab.TRY -> if (mode == Mode.IMAGES) SamplesScreen(app, { comparing = it }, modifier) else VideoTestScreen(app, { comparing = it }, modifier)
+                Tab.DUPLICATES -> DuplicatesScreen(space, videoMatch, { videoMatch = it }, onChoose = { adding = true }, modifier)
                 Tab.SETTINGS -> if (mode == Mode.IMAGES) SettingsScreen(app, modifier) else VideoSettingsScreen(app, modifier)
             }
         }

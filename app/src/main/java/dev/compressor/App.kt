@@ -28,6 +28,13 @@ class Workspace(app: App, val mode: Mode, val extensions: List<String>, dbName: 
     val files = OutputFiles(dao, app.storageRoot, outputRoot) { paths ->
         MediaScannerConnection.scanFile(app, paths.toTypedArray(), null, null)
     }
+
+    val duplicateExtensions = if (mode == Mode.IMAGES) DUPLICATE_IMAGE_EXTENSIONS else extensions
+    /** Separate from [scan]: conditions for compressing, such as a minimum size, would hide the smaller copies. */
+    val duplicateScan = ScanStore(app.getSharedPreferences("$prefsName-duplicates", Context.MODE_PRIVATE), duplicateExtensions)
+    val duplicates = DuplicateFinder(app.scope, mode, app.signatures) { paths ->
+        MediaScannerConnection.scanFile(app, paths.toTypedArray(), null, null)
+    }
 }
 
 class App : Application() {
@@ -35,6 +42,8 @@ class App : Application() {
     /** Sample files for the comparison view. Not in the cache folder, which Android empties at any time when storage is low. */
     val previewRoot by lazy { File(noBackupFilesDir, "previews") }
     val storageRoot: File by lazy { Environment.getExternalStorageDirectory() }
+
+    val signatures by lazy { Room.databaseBuilder(this, SignatureDb::class.java, "signatures.db").build().signatures() }
 
     val images by lazy { Workspace(this, Mode.IMAGES, INPUT_EXTENSIONS, "queue.db", "settings", "Pictures/Compressed") }
     val settings by lazy { SettingsStore(this) }

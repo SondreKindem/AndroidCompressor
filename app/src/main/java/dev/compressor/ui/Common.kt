@@ -40,12 +40,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.compressor.FileFilter
 import dev.compressor.Mode
+import dev.compressor.SignatureReader
 import dev.compressor.extensionOf
 import dev.compressor.video.VIDEO_EXTENSIONS
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
@@ -65,6 +68,8 @@ private val thumbnails = object : LruCache<String, Bitmap>(24 shl 20) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
 }
 private val thumbnailSlots = Semaphore(3)
+/** The platform cannot read JPEG XL, and the library decodes at full size. */
+private val jxlThumbnails = Mutex()
 
 @Composable
 fun Thumbnail(path: String, size: Dp = 48.dp) {
@@ -72,11 +77,14 @@ fun Thumbnail(path: String, size: Dp = 48.dp) {
         // The state outlives a change of path, so the previous file's picture has to be replaced explicitly.
         value = thumbnails.get(path) ?: withContext(Dispatchers.IO) {
             thumbnailSlots.withPermit {
-                // Missing files and JPEG XL have no platform thumbnail. The placeholder stays.
+                // The placeholder stays for missing and unreadable files.
                 runCatching {
                     val file = File(path)
-                    if (extensionOf(path) in VIDEO_EXTENSIONS) ThumbnailUtils.createVideoThumbnail(file, Size(160, 160), null)
-                    else ThumbnailUtils.createImageThumbnail(file, Size(160, 160), null)
+                    when (extensionOf(path)) {
+                        in VIDEO_EXTENSIONS -> ThumbnailUtils.createVideoThumbnail(file, Size(160, 160), null)
+                        "jxl" -> jxlThumbnails.withLock { SignatureReader.decodeJxl(file, 160) }
+                        else -> ThumbnailUtils.createImageThumbnail(file, Size(160, 160), null)
+                    }
                 }.getOrNull()
             }
         }?.also { thumbnails.put(path, it) }

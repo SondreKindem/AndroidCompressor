@@ -37,8 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compressor.App
+import dev.compressor.Mode
 import dev.compressor.ScanOptions
-import dev.compressor.Workspace
+import dev.compressor.ScanStore
 import dev.compressor.extensionOf
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -48,12 +49,15 @@ private class Entry(val file: File, val isDir: Boolean, val size: Long)
 
 /** Folder browser. The system picker refuses storage roots and Download, and picks one folder at a time. */
 @Composable
-fun AddScreen(app: App, space: Workspace, onClose: () -> Unit) {
+fun AddScreen(
+    app: App, mode: Mode, extensions: List<String>, scan: ScanStore, action: String,
+    onPick: (List<File>, ScanOptions) -> Unit, onClose: () -> Unit,
+) {
     val volumes = remember {
         app.getSystemService(StorageManager::class.java).storageVolumes
             .mapNotNull { v -> v.directory?.let { it to v.getDescription(app) } }
     }
-    val options by space.scan.options.collectAsStateWithLifecycle()
+    val options by scan.options.collectAsStateWithLifecycle()
     var dir by remember { mutableStateOf(volumes.singleOrNull()?.first) }
     var selected by remember { mutableStateOf(emptySet<File>()) }
     var editing by remember { mutableStateOf(false) }
@@ -74,7 +78,7 @@ fun AddScreen(app: App, space: Workspace, onClose: () -> Unit) {
             dir?.listFiles().orEmpty()
                 .filter { options.hidden || !it.name.startsWith(".") }
                 .map { val d = it.isDirectory; Entry(it, d, if (d) 0 else it.length()) }
-                .filter { it.isDir || extensionOf(it.file.path) in space.extensions }
+                .filter { it.isDir || extensionOf(it.file.path) in extensions }
                 .sortedWith(compareBy({ !it.isDir }, { it.file.name.lowercase() }))
         }
     }
@@ -87,7 +91,7 @@ fun AddScreen(app: App, space: Workspace, onClose: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Text(
-                describe(options, space.extensions), Modifier.weight(1f),
+                describe(options, extensions), Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton({ editing = true }) { Text("Conditions") }
@@ -115,22 +119,22 @@ fun AddScreen(app: App, space: Workspace, onClose: () -> Unit) {
         val current = dir
         if (selected.isNotEmpty() || current != null) Button(
             {
-                space.scanner.add(selected.toList().ifEmpty { listOf(current!!) }, options)
+                onPick(selected.toList().ifEmpty { listOf(current!!) }, options)
                 onClose()
             },
             Modifier.fillMaxWidth(),
-        ) { Text(if (selected.isEmpty()) "Add this whole folder" else "Add ${selected.size} selected") }
+        ) { Text(if (selected.isEmpty()) "$action this whole folder" else "$action ${selected.size} selected") }
     }
 
     if (editing) AlertDialog(
         onDismissRequest = { editing = false },
-        title = { Text("Only add files that match") },
+        title = { Text("Only include files that match") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
-                FilterEditor(options.filter, space.extensions, sizeUnit(space.mode)) { space.scan.update(options.copy(filter = it)) }
-                SwitchRow("Include subfolders", null, options.subfolders) { space.scan.update(options.copy(subfolders = it)) }
-                SwitchRow("Include hidden files", null, options.hidden) { space.scan.update(options.copy(hidden = it)) }
-                Text("Files you tick one by one are always added.", style = MaterialTheme.typography.bodySmall)
+                FilterEditor(options.filter, extensions, sizeUnit(mode)) { scan.update(options.copy(filter = it)) }
+                SwitchRow("Include subfolders", null, options.subfolders) { scan.update(options.copy(subfolders = it)) }
+                SwitchRow("Include hidden files", null, options.hidden) { scan.update(options.copy(hidden = it)) }
+                Text("Files you tick one by one are always included.", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton({ editing = false }) { Text("Done") } },
