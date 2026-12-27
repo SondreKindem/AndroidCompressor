@@ -305,6 +305,9 @@ object ImageMatcher {
     }
 }
 
+/** Edges as fractions of the image's width and height, so they fit every resolution. */
+data class DetailArea(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
 /**
  * Tells copies of one image from distinct images that differ only in small details, which [ImageMatcher] cannot see.
  * Compression errors grow with the texture around them, so a difference counts relative to that texture.
@@ -319,11 +322,51 @@ object ImageDetail {
     private const val LIMIT = 1.25f
     private const val BASE_TEXTURE = 4f
 
-    fun sameDetails(a: Planes, b: Planes) =
-        same(a.luma, b.luma, 3) && same(a.cb, b.cb, 5) && same(a.cr, b.cr, 5)
+    /** Differences closer than this many cells are reported as one area. */
+    private const val JOIN = 4
+
+    fun sameDetails(a: Planes, b: Planes): Boolean {
+        compare(a, b) { _, _, _ -> return false }
+        return true
+    }
+
+    /** The places that make [sameDetails] false, largest first. */
+    fun differences(a: Planes, b: Planes): List<DetailArea> {
+        val open = BooleanArray(GRID * GRID)
+        compare(a, b) { x, y, window ->
+            for (row in y until y + window) open.fill(true, row * GRID + x, row * GRID + x + window)
+        }
+        val areas = ArrayList<DetailArea>()
+        val queue = ArrayDeque<Int>()
+        for (start in open.indices) {
+            if (!open[start]) continue
+            open[start] = false
+            queue += start
+            var left = GRID; var top = GRID; var right = 0; var bottom = 0
+            while (queue.isNotEmpty()) {
+                val c = queue.removeLast()
+                val x = c % GRID
+                val y = c / GRID
+                left = min(left, x); right = max(right, x + 1)
+                top = min(top, y); bottom = max(bottom, y + 1)
+                for (ny in max(0, y - JOIN)..min(GRID - 1, y + JOIN)) for (nx in max(0, x - JOIN)..min(GRID - 1, x + JOIN)) {
+                    val n = ny * GRID + nx
+                    if (open[n]) { open[n] = false; queue += n }
+                }
+            }
+            areas += DetailArea(left.toFloat() / GRID, top.toFloat() / GRID, right.toFloat() / GRID, bottom.toFloat() / GRID)
+        }
+        return areas.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }
+    }
+
+    private inline fun compare(a: Planes, b: Planes, onDifferent: (x: Int, y: Int, window: Int) -> Unit) {
+        compare(a.luma, b.luma, 3) { x, y -> onDifferent(x, y, 3) }
+        compare(a.cb, b.cb, 5) { x, y -> onDifferent(x, y, 5) }
+        compare(a.cr, b.cr, 5) { x, y -> onDifferent(x, y, 5) }
+    }
 
     /** Compares the averages of all [window] x [window] areas. */
-    private fun same(a: FloatArray, b: FloatArray, window: Int): Boolean {
+    private inline fun compare(a: FloatArray, b: FloatArray, window: Int, onDifferent: (x: Int, y: Int) -> Unit) {
         val n = window * window
         for (y in 0..GRID - window) for (x in 0..GRID - window) {
             var sumA = 0f
@@ -339,8 +382,7 @@ object ImageDetail {
             // Of the smoother image, because an added detail is texture itself and would hide its own difference.
             val variance = min(squaresA / n - sumA / n * (sumA / n), squaresB / n - sumB / n * (sumB / n))
             val texture = sqrt(max(0f, variance))
-            if (abs(sumA - sumB) / n > LIMIT * (BASE_TEXTURE + texture)) return false
+            if (abs(sumA - sumB) / n > LIMIT * (BASE_TEXTURE + texture)) onDifferent(x, y)
         }
-        return true
     }
 }

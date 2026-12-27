@@ -62,5 +62,13 @@ class DuplicatesTest {
         assertTrue(ImageDetail.sameDetails(original, planes(1)))
         assertEquals(false, ImageDetail.sameDetails(original, edited))
         assertEquals(false, ImageDetail.sameDetails(edited, original))
+
+        assertEquals(emptyList<DetailArea>(), ImageDetail.differences(original, planes(1)))
+        // A second edit far away is an area of its own.
+        for (y in 200..204) for (x in 10..16) edited.luma[y * ImageDetail.GRID + x] = 160f
+        val (large, small) = ImageDetail.differences(original, edited).also { assertEquals(2, it.size) }
+        fun DetailArea.holds(x: Int, y: Int) = x / 256f in left..right && y / 256f in top..bottom && right - left < 0.06f && bottom - top < 0.06f
+        assertTrue("$large", large.holds(13, 202))
+        assertTrue("$small", small.holds(41, 91))
     }
 }

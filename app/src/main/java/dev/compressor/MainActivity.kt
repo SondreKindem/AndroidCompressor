@@ -164,7 +164,7 @@ private fun Root(app: App) {
             when (tab) {
                 Tab.QUEUE -> QueueScreen(app, space, onAdd = { adding = true }, modifier)
                 Tab.TRY -> if (mode == Mode.IMAGES) SamplesScreen(app, { comparing = it }, modifier) else VideoTestScreen(app, { comparing = it }, modifier)
-                Tab.DUPLICATES -> DuplicatesScreen(space, videoMatch, { videoMatch = it }, onChoose = { adding = true }, modifier)
+                Tab.DUPLICATES -> DuplicatesScreen(app, space, videoMatch, { videoMatch = it }, onChoose = { adding = true }, modifier)
                 Tab.SETTINGS -> if (mode == Mode.IMAGES) SettingsScreen(app, modifier) else VideoSettingsScreen(app, modifier)
             }
         }

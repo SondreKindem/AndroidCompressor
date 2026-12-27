@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,25 +62,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.compressor.App
+import dev.compressor.DetailArea
 import java.io.File
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class Mode(val label: String) { SLIDER("Slider"), TOGGLE("Toggle"), SIDE("Side by side") }
+internal enum class CompareMode(val label: String) { SLIDER("Slider"), TOGGLE("Toggle"), SIDE("Side by side") }
 
 /** Canvas refuses bitmaps over 100 MB. Bigger photos are cropped, not scaled, so artifacts stay visible. */
-private const val MAX_PIXELS = 24_000_000L
+internal const val MAX_PIXELS = 24_000_000L
 
-private class Pair(val before: ImageBitmap, val after: ImageBitmap, val cropped: Boolean)
+internal class Pair(
+    val before: ImageBitmap, val after: ImageBitmap, val cropped: Boolean = false,
+    val beforeLabel: String = "Original", val afterLabel: String = "Compressed",
+    /** Outlined on both images. */
+    val marks: List<DetailArea> = emptyList(),
+) {
+    /** Both images are drawn at the size of the larger one, so different resolutions still line up. */
+    val frame = if (after.width > before.width) after else before
+}
 
 /** One view position shared by both images, so they always show the same spot. */
-private class ViewState {
+internal class ViewState {
     /** 1 fits the image to the viewport. */
     var zoom by mutableFloatStateOf(1f)
-    /** Image point at the viewport centre, in image pixels. Unspecified means the middle. */
-    var center by mutableStateOf(Offset.Unspecified)
+    /** Image point at the viewport centre, as fractions of the image size, so it survives a change of image. */
+    var center by mutableStateOf(Offset(0.5f, 0.5f))
 
     fun fitScale(view: Size, image: ImageBitmap) = minOf(view.width / image.width, view.height / image.height)
 
@@ -91,11 +101,12 @@ private class ViewState {
         val from = centerOf(image)
         // The gesture reports where the fingers were before this pan step.
         val fingers = centroid - Offset(view.width / 2, view.height / 2)
-        center = clamp(from + fingers / old - (fingers + pan) / new, view, image, new)
+        val to = clamp(from + fingers / old - (fingers + pan) / new, view, image, new)
+        center = Offset(to.x / image.width, to.y / image.height)
     }
 
-    fun centerOf(image: ImageBitmap) =
-        if (center == Offset.Unspecified) Offset(image.width / 2f, image.height / 2f) else center
+    /** In pixels of [image]. */
+    fun centerOf(image: ImageBitmap) = Offset(center.x * image.width, center.y * image.height)
 
     private fun clamp(c: Offset, view: Size, image: ImageBitmap, scale: Float): Offset {
         fun axis(v: Float, viewLen: Float, len: Int): Float {
@@ -120,7 +131,7 @@ fun CompareScreen(app: App, c: Comparison, onClose: () -> Unit) {
             }
         }
     }
-    var mode by rememberSaveable { mutableStateOf(Mode.SLIDER) }
+    var mode by rememberSaveable { mutableStateOf(CompareMode.SLIDER) }
     val view = remember(c) { ViewState() }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding(), Arrangement.spacedBy(8.dp)) {
@@ -131,19 +142,11 @@ fun CompareScreen(app: App, c: Comparison, onClose: () -> Unit) {
                 Text(c.detail, style = MaterialTheme.typography.bodySmall)
             }
         }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Mode.entries.forEachIndexed { i, m ->
-                SegmentedButton(mode == m, { mode = m }, SegmentedButtonDefaults.itemShape(i, Mode.entries.size)) { Text(m.label) }
-            }
-        }
+        CompareModeRow(mode, { mode = it }, Modifier.padding(horizontal = 16.dp))
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), Alignment.Center) {
             val pair = loaded?.getOrNull()
             when {
-                pair != null -> when (mode) {
-                    Mode.SLIDER -> SliderView(pair, view)
-                    Mode.TOGGLE -> ToggleView(pair, view)
-                    Mode.SIDE -> SideView(pair, view)
-                }
+                pair != null -> CompareView(pair, mode, view)
                 loaded != null -> Text("Could not open: ${loaded?.exceptionOrNull()?.message}", color = Color.White)
                 else -> CircularProgressIndicator()
             }
@@ -154,6 +157,21 @@ fun CompareScreen(app: App, c: Comparison, onClose: () -> Unit) {
             Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
         )
     }
+}
+
+@Composable
+internal fun CompareModeRow(mode: CompareMode, onMode: (CompareMode) -> Unit, modifier: Modifier = Modifier) =
+    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        CompareMode.entries.forEachIndexed { i, m ->
+            SegmentedButton(mode == m, { onMode(m) }, SegmentedButtonDefaults.itemShape(i, CompareMode.entries.size)) { Text(m.label) }
+        }
+    }
+
+@Composable
+internal fun CompareView(pair: Pair, mode: CompareMode, view: ViewState) = when (mode) {
+    CompareMode.SLIDER -> SliderView(pair, view)
+    CompareMode.TOGGLE -> ToggleView(pair, view)
+    CompareMode.SIDE -> SideView(pair, view)
 }
 
 private fun load(app: App, c: Comparison): Pair {
@@ -171,15 +189,26 @@ private fun load(app: App, c: Comparison): Pair {
     return Pair(first, crop(app.codec.decodeFile(c.after)).asImageBitmap(), cropped)
 }
 
-private fun DrawScope.drawAt(image: ImageBitmap, view: ViewState) {
-    val scale = view.fitScale(size, image) * view.zoom
-    val c = view.centerOf(image)
+private fun DrawScope.drawAt(image: ImageBitmap, pair: Pair, view: ViewState) {
+    val frame = pair.frame
+    val scale = view.fitScale(size, frame) * view.zoom
+    val c = view.centerOf(frame)
+    val origin = Offset(size.width / 2 - c.x * scale, size.height / 2 - c.y * scale)
+    val scaleX = scale * frame.width / image.width
+    val scaleY = scale * frame.height / image.height
     withTransform({
-        translate(size.width / 2 - c.x * scale, size.height / 2 - c.y * scale)
-        scale(scale, scale, Offset.Zero)
+        translate(origin.x, origin.y)
+        scale(scaleX, scaleY, Offset.Zero)
     }) {
         // Above 2x show real pixels instead of smoothing the artifacts away.
-        drawImage(image, filterQuality = if (scale > 2f) FilterQuality.None else FilterQuality.Medium)
+        drawImage(image, filterQuality = if (scaleX > 2f) FilterQuality.None else FilterQuality.Medium)
+    }
+    // Drawn in screen units, so the outline stays thin and keeps clear of the detail at every zoom.
+    val gap = 4.dp.toPx()
+    for (m in pair.marks) {
+        val from = origin + Offset(m.left * frame.width, m.top * frame.height) * scale - Offset(gap, gap)
+        val to = origin + Offset(m.right * frame.width, m.bottom * frame.height) * scale + Offset(gap, gap)
+        drawRect(Color.Red, from, Size(to.x - from.x, to.y - from.y), style = Stroke(2.dp.toPx()))
     }
 }
 
@@ -204,10 +233,10 @@ private fun SliderView(pair: Pair, view: ViewState) {
     var split by rememberSaveable { mutableFloatStateOf(0.5f) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
-        Canvas(Modifier.fillMaxSize().zoomable(pair.before, view).semantics { contentDescription = "Original left, compressed right" }) {
+        Canvas(Modifier.fillMaxSize().zoomable(pair.frame, view).semantics { contentDescription = "${pair.beforeLabel} left, ${pair.afterLabel} right" }) {
             val x = size.width * split
-            clipRect(right = x) { drawAt(pair.before, view) }
-            clipRect(left = x) { drawAt(pair.after, view) }
+            clipRect(right = x) { drawAt(pair.before, pair, view) }
+            clipRect(left = x) { drawAt(pair.after, pair, view) }
             drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
         }
         val handle = 48.dp
@@ -226,8 +255,8 @@ private fun SliderView(pair: Pair, view: ViewState) {
         ) {
             Box(Modifier.size(36.dp).background(Color.White, CircleShape), Alignment.Center) { Text("⇔", color = Color.Black) }
         }
-        Tag("Original", Modifier.align(Alignment.TopStart))
-        Tag("Compressed", Modifier.align(Alignment.TopEnd))
+        Tag(pair.beforeLabel, Modifier.align(Alignment.TopStart))
+        Tag(pair.afterLabel, Modifier.align(Alignment.TopEnd))
     }
 }
 
@@ -235,23 +264,23 @@ private fun SliderView(pair: Pair, view: ViewState) {
 private fun ToggleView(pair: Pair, view: ViewState) {
     var after by rememberSaveable { mutableStateOf(true) }
     Box(Modifier.fillMaxSize()) {
-        Canvas(Modifier.fillMaxSize().zoomable(pair.before, view)) { drawAt(if (after) pair.after else pair.before, view) }
-        Tag(if (after) "Compressed" else "Original", Modifier.align(Alignment.TopStart))
+        Canvas(Modifier.fillMaxSize().zoomable(pair.frame, view)) { drawAt(if (after) pair.after else pair.before, pair, view) }
+        Tag(if (after) pair.afterLabel else pair.beforeLabel, Modifier.align(Alignment.TopStart))
         TextButton(
             { after = !after },
             Modifier.align(Alignment.BottomCenter).padding(16.dp).background(MaterialTheme.colorScheme.surface, CircleShape),
-        ) { Text(if (after) "Show original" else "Show compressed") }
+        ) { Text("Show " + (if (after) pair.beforeLabel else pair.afterLabel).replaceFirstChar(Char::lowercase)) }
     }
 }
 
 @Composable
 private fun SideView(pair: Pair, view: ViewState) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val panes = listOf(pair.before to "Original", pair.after to "Compressed")
+        val panes = listOf(pair.before to pair.beforeLabel, pair.after to pair.afterLabel)
         val gap = Arrangement.spacedBy(2.dp)
         @Composable
         fun Pane(image: ImageBitmap, label: String, modifier: Modifier) = Box(modifier) {
-            Canvas(Modifier.fillMaxSize().zoomable(pair.before, view)) { drawAt(image, view) }
+            Canvas(Modifier.fillMaxSize().zoomable(pair.frame, view)) { drawAt(image, pair, view) }
             Tag(label, Modifier.align(Alignment.TopStart))
         }
         // Split along the longer edge so both panes stay usable.
